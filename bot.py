@@ -1,34 +1,118 @@
 import telebot
 from telebot import types
 import os
+from database import (
+    init_db, get_or_create_user, get_wallet_balance, credit_wallet,
+    create_order, get_order, get_user_orders, get_user_returns,
+    get_active_orders, update_order_status, create_withdrawal
+)
 
-TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN')
+TOKEN       = os.environ.get('TELEGRAM_BOT_TOKEN')
 ADMIN_CHAT_ID = os.environ.get('ADMIN_CHAT_ID')
 
 if not TOKEN:
-    raise ValueError("TELEGRAM_BOT_TOKEN environment variable is not set.")
-
+    raise ValueError("TELEGRAM_BOT_TOKEN is not set.")
 if not ADMIN_CHAT_ID:
-    raise ValueError("ADMIN_CHAT_ID environment variable is not set.")
+    raise ValueError("ADMIN_CHAT_ID is not set.")
 
+init_db()
 bot = telebot.TeleBot(TOKEN)
+
+# ─── Pricing ────────────────────────────────────────────────────────────────
+BASE_PRICES = {
+    'T-Shirt': 500,
+    'Hoodie': 900,
+    'Oversized-Tee': 700,
+}
+SIZE_EXTRA = {'S': 0, 'M': 0, 'L': 0, 'XL': 50, 'XXL': 100}
+PRINT_SIZE_EXTRA = {'Pocket Size': 0, 'A4': 50, 'A3': 100}
+DELIVERY_CHARGES = {'Inside Dhaka': 80, 'Outside Dhaka': 150}
+COLORS = ['Black', 'White', 'Maroon', 'Navy Blue', 'Royal Blue']
+STATUSES = ['Processing', 'Shipped', 'Delivered', 'Returned']
+STATUS_EMOJI = {
+    'Pending': '🕐', 'Processing': '⚙️',
+    'Shipped': '🚚', 'Delivered': '✅', 'Returned': '↩️'
+}
 
 order_data = {}
 
+
+# ─── Helpers ─────────────────────────────────────────────────────────────────
 def send_main_menu(chat_id, text="আপনাকে কীভাবে সাহায্য করতে পারি?"):
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    btn_new = types.KeyboardButton("🛍️ New Order")
-    btn_track = types.KeyboardButton("🚚 Track Order")
-    btn_contact = types.KeyboardButton("📞 Contact Admin")
-    markup.add(btn_new, btn_track, btn_contact)
-    bot.send_message(chat_id, text, reply_markup=markup)
+    markup.add(
+        types.KeyboardButton("🛍️ Shop"),
+        types.KeyboardButton("💰 Wallet"),
+        types.KeyboardButton("📦 My Orders"),
+        types.KeyboardButton("🚚 Track"),
+        types.KeyboardButton("📞 Support"),
+    )
+    bot.send_message(chat_id, text, reply_markup=markup, parse_mode="Markdown")
 
 
+def calc_unit_price(product, size, print_size):
+    return BASE_PRICES[product] + SIZE_EXTRA[size] + PRINT_SIZE_EXTRA[print_size]
+
+
+def order_summary_text(data, unit_price, delivery, total):
+    return (
+        f"📋 **অর্ডার সামারি**\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"🛍 প্রোডাক্ট   : {data['product']}\n"
+        f"🎨 রঙ          : {data['color']}\n"
+        f"📐 সাইজ        : {data['size']}\n"
+        f"🖨 প্রিন্ট সাইজ: {data['print_size']}\n"
+        f"🔢 পরিমাণ      : {data['quantity']} পিস\n"
+        f"📦 ডেলিভারি    : {data['delivery_zone']}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💵 ইউনিট মূল্য : ৳{unit_price}\n"
+        f"🚚 ডেলিভারি চার্জ: ৳{delivery}\n"
+        f"💰 **মোট মূল্য : ৳{total}**\n"
+        f"━━━━━━━━━━━━━━"
+    )
+
+
+def notify_admin(data, order_id, username, unit_price, delivery, total):
+    text = (
+        f"🆕 **নতুন অর্ডার #{order_id}**\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"👤 কাস্টমার  : {username}\n"
+        f"🛍 প্রোডাক্ট : {data['product']}\n"
+        f"🎨 রঙ        : {data['color']}\n"
+        f"📐 সাইজ      : {data['size']}\n"
+        f"🖨 প্রিন্ট   : {data['print_size']}\n"
+        f"🔢 পরিমাণ    : {data['quantity']}\n"
+        f"📦 ডেলিভারি  : {data['delivery_zone']}\n"
+        f"📍 কন্টাক্ট  : {data['contact_info']}\n"
+        f"💳 bKash TRX : {data['trx_id']}\n"
+        f"💰 মোট       : ৳{total}\n"
+        f"━━━━━━━━━━━━━━"
+    )
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for s in STATUSES:
+        markup.add(types.InlineKeyboardButton(
+            f"{STATUS_EMOJI.get(s, '')} {s}",
+            callback_data=f"upd_{order_id}_{s}"
+        ))
+    try:
+        if data.get('design_file_id'):
+            bot.send_photo(ADMIN_CHAT_ID, data['design_file_id'],
+                           caption=text, parse_mode="Markdown", reply_markup=markup)
+        else:
+            bot.send_message(ADMIN_CHAT_ID, text, parse_mode="Markdown", reply_markup=markup)
+    except Exception as e:
+        print(f"Admin notify failed: {e}")
+
+
+# ─── /start & /myid ──────────────────────────────────────────────────────────
 @bot.message_handler(commands=['start'])
 def start(message):
+    chat_id = message.chat.id
+    username = message.from_user.username or message.from_user.first_name
+    get_or_create_user(chat_id, username)
     send_main_menu(
-        message.chat.id,
-        "🔥 **Aozora Fashion**-এ স্বাগতম!\nনিচের মেনু থেকে অপশন বেছে নিন:"
+        chat_id,
+        f"🔥 **Hamlet Fashion**-এ স্বাগতম, {message.from_user.first_name}!\nনিচের মেনু থেকে অপশন বেছে নিন:"
     )
 
 
@@ -36,142 +120,414 @@ def start(message):
 def my_id(message):
     bot.send_message(
         message.chat.id,
-        f"🆔 আপনার Telegram Numeric Chat ID:\n`{message.chat.id}`\n\nএই নম্বরটি কপি করে ADMIN\\_CHAT\\_ID হিসেবে সেট করুন।",
+        f"🆔 আপনার Numeric Chat ID:\n`{message.chat.id}`",
         parse_mode="Markdown"
     )
 
 
-def send_product_menu(chat_id):
-    markup = types.InlineKeyboardMarkup(row_width=2)
-    item1 = types.InlineKeyboardButton("T-Shirt (৳৫০০)", callback_data='T-Shirt')
-    item2 = types.InlineKeyboardButton("Hoodie (৳৯০০)", callback_data='Hoodie')
-    item3 = types.InlineKeyboardButton("Oversized Tee (৳৭০০)", callback_data='Oversized-Tee')
-    markup.add(item1, item2, item3)
-    bot.send_message(
-        chat_id,
-        "🛍️ আপনার ব্র্যান্ডের জন্য প্রোডাক্ট বেছে নিন:",
-        reply_markup=markup,
-        parse_mode="Markdown"
-    )
+# ─── Admin /admin & /credit ──────────────────────────────────────────────────
+@bot.message_handler(commands=['admin'])
+def admin_panel(message):
+    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+        bot.send_message(message.chat.id, "⛔ আপনি এই কমান্ড ব্যবহার করতে পারবেন না।")
+        return
+
+    orders = get_active_orders()
+    if not orders:
+        bot.send_message(message.chat.id, "✅ কোনো পেন্ডিং অর্ডার নেই।")
+        return
+
+    for o in orders:
+        # o: id, chat_id, product, color, size, print_size, quantity,
+        #    unit_price, delivery_charge, total_price, design_file_id,
+        #    contact_info, trx_id, delivery_zone, status, created_at
+        text = (
+            f"📦 **অর্ডার #{o[0]}** — {STATUS_EMOJI.get(o[14], '')} {o[14]}\n"
+            f"👤 User ID: `{o[1]}`\n"
+            f"🛍 {o[2]} | 🎨 {o[3]} | 📐 {o[4]}\n"
+            f"🖨 {o[5]} | 🔢 {o[6]} পিস\n"
+            f"📍 {o[11]}\n"
+            f"💰 ৳{o[9]} | 💳 {o[12]}\n"
+            f"🕐 {o[15][:10]}"
+        )
+        markup = types.InlineKeyboardMarkup(row_width=2)
+        for s in STATUSES:
+            if s != o[14]:
+                markup.add(types.InlineKeyboardButton(
+                    f"{STATUS_EMOJI.get(s, '')} → {s}",
+                    callback_data=f"upd_{o[0]}_{s}"
+                ))
+        try:
+            if o[10]:
+                bot.send_photo(message.chat.id, o[10], caption=text,
+                               parse_mode="Markdown", reply_markup=markup)
+            else:
+                bot.send_message(message.chat.id, text,
+                                 parse_mode="Markdown", reply_markup=markup)
+        except Exception as e:
+            print(f"Admin panel send failed: {e}")
 
 
-@bot.message_handler(func=lambda m: m.text == "🛍️ New Order")
-def new_order(message):
+@bot.message_handler(commands=['credit'])
+def admin_credit(message):
+    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+        bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
+        return
+    parts = message.text.split()
+    if len(parts) != 3:
+        bot.send_message(message.chat.id, "ব্যবহার: /credit <chat_id> <amount>")
+        return
+    try:
+        target_id = int(parts[1])
+        amount = float(parts[2])
+        credit_wallet(target_id, amount)
+        bot.send_message(message.chat.id, f"✅ ৳{amount} ক্রেডিট করা হয়েছে → `{target_id}`", parse_mode="Markdown")
+        bot.send_message(target_id, f"💰 আপনার ওয়ালেটে ৳{amount} যোগ হয়েছে!")
+    except Exception as e:
+        bot.send_message(message.chat.id, f"❌ Error: {e}")
+
+
+# ─── Main Menu Buttons ───────────────────────────────────────────────────────
+@bot.message_handler(func=lambda m: m.text == "🛍️ Shop")
+def shop(message):
     order_data.pop(message.chat.id, None)
     send_product_menu(message.chat.id)
 
 
-@bot.message_handler(func=lambda m: m.text == "🚚 Track Order")
-def track_order(message):
-    bot.send_message(
-        message.chat.id,
-        "🚚 আপনার অর্ডার বর্তমানে **Hamlet Fashion** টিম দ্বারা রিভিউ করা হচ্ছে।\n\nআমাদের প্রতিনিধি শীঘ্রই আপনার সাথে যোগাযোগ করবে। 😊",
-        parse_mode="Markdown"
-    )
-
-
-@bot.message_handler(func=lambda m: m.text == "📞 Contact Admin")
-def contact_admin(message):
-    bot.send_message(
-        message.chat.id,
-        "📞 আমাদের সাথে যোগাযোগ করতে Telegram-এ মেসেজ করুন: @himelian_hamlet"
-    )
-
-
-@bot.callback_query_handler(func=lambda call: True)
-def callback_query(call):
-    chat_id = call.message.chat.id
-    order_data[chat_id] = {'product': call.data}
-
-    bot.answer_callback_query(call.id)
+@bot.message_handler(func=lambda m: m.text == "💰 Wallet")
+def wallet(message):
+    chat_id = message.chat.id
+    balance = get_wallet_balance(chat_id)
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("💸 Withdraw Request", callback_data="withdraw_request"))
     bot.send_message(
         chat_id,
-        f"✅ আপনি **{call.data}** বেছে নিয়েছেন।\n\nএবার আপনার ব্র্যান্ডের **ডিজাইনটি (Image/PNG)** ফাইল হিসেবে পাঠান।",
+        f"💰 **আপনার ওয়ালেট**\n━━━━━━━━━━━━━━\n"
+        f"💵 ব্যালেন্স: **৳{balance:.2f}**\n━━━━━━━━━━━━━━",
+        reply_markup=markup, parse_mode="Markdown"
+    )
+
+
+@bot.message_handler(func=lambda m: m.text == "📦 My Orders")
+def my_orders(message):
+    chat_id = message.chat.id
+    orders = get_user_orders(chat_id)
+    returns = get_user_returns(chat_id)
+
+    if not orders:
+        bot.send_message(chat_id, "📦 আপনার কোনো অর্ডার নেই।")
+        return
+
+    text = "📦 **আপনার অর্ডার হিস্ট্রি**\n━━━━━━━━━━━━━━\n"
+    for o in orders[:10]:
+        text += f"{STATUS_EMOJI.get(o[14], '')} **#{o[0]}** — {o[2]} ({o[4]}) × {o[6]} পিস — ৳{o[9]} — {o[14]}\n"
+
+    if returns:
+        text += "\n↩️ **রিটার্ন হিস্ট্রি**\n"
+        for r in returns:
+            text += f"  ↩️ #{r[0]} — {r[2]} — ৳{r[9]}\n"
+
+    bot.send_message(chat_id, text, parse_mode="Markdown")
+
+
+@bot.message_handler(func=lambda m: m.text == "🚚 Track")
+def track_prompt(message):
+    msg = bot.send_message(message.chat.id, "🔍 আপনার **Order ID** টাইপ করুন (যেমন: 12):", parse_mode="Markdown")
+    bot.register_next_step_handler(msg, do_track)
+
+
+def do_track(message):
+    try:
+        order_id = int(message.text.strip())
+        o = get_order(order_id)
+        if not o or o[1] != message.chat.id:
+            bot.send_message(message.chat.id, "❌ এই Order ID টি পাওয়া যায়নি।")
+        else:
+            bot.send_message(
+                message.chat.id,
+                f"📦 **অর্ডার #{o[0]} স্ট্যাটাস**\n"
+                f"━━━━━━━━━━━━━━\n"
+                f"🛍 {o[2]} | 🎨 {o[3]} | 📐 {o[4]}\n"
+                f"🔢 {o[6]} পিস | 💰 ৳{o[9]}\n"
+                f"━━━━━━━━━━━━━━\n"
+                f"{STATUS_EMOJI.get(o[14], '')} **স্ট্যাটাস: {o[14]}**\n"
+                f"🕐 অর্ডার তারিখ: {o[15][:10]}",
+                parse_mode="Markdown"
+            )
+    except ValueError:
+        bot.send_message(message.chat.id, "❌ সঠিক Order ID দিন।")
+    send_main_menu(message.chat.id)
+
+
+@bot.message_handler(func=lambda m: m.text == "📞 Support")
+def support(message):
+    bot.send_message(
+        message.chat.id,
+        "📞 **সাপোর্টের জন্য যোগাযোগ করুন:**\nTelegram: @himelian\\_hamlet",
         parse_mode="Markdown"
     )
+
+
+# ─── Order Flow ──────────────────────────────────────────────────────────────
+def send_product_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("👕 T-Shirt (৳৫০০ থেকে)", callback_data="product_T-Shirt"),
+        types.InlineKeyboardButton("🧥 Hoodie (৳৯০০ থেকে)", callback_data="product_Hoodie"),
+        types.InlineKeyboardButton("👔 Oversized Tee (৳৭০০ থেকে)", callback_data="product_Oversized-Tee"),
+    )
+    bot.send_message(chat_id, "🛍️ প্রোডাক্ট বেছে নিন:", reply_markup=markup)
+
+
+def send_color_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for color in COLORS:
+        markup.add(types.InlineKeyboardButton(color, callback_data=f"color_{color}"))
+    bot.send_message(chat_id, "🎨 রঙ বেছে নিন:", reply_markup=markup)
+
+
+def send_size_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=3)
+    size_labels = {
+        'S': 'S (+৳0)', 'M': 'M (+৳0)', 'L': 'L (+৳0)',
+        'XL': 'XL (+৳50)', 'XXL': 'XXL (+৳100)'
+    }
+    for s, label in size_labels.items():
+        markup.add(types.InlineKeyboardButton(label, callback_data=f"size_{s}"))
+    bot.send_message(chat_id, "📐 সাইজ বেছে নিন:", reply_markup=markup)
+
+
+def send_print_size_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("📌 Pocket Size (+৳0)", callback_data="psize_Pocket Size"),
+        types.InlineKeyboardButton("📄 A4 (+৳50)", callback_data="psize_A4"),
+        types.InlineKeyboardButton("🗞 A3 (+৳100)", callback_data="psize_A3"),
+    )
+    bot.send_message(chat_id, "🖨 প্রিন্ট সাইজ বেছে নিন:", reply_markup=markup)
+
+
+def send_delivery_zone_menu(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("🏙 Inside Dhaka (+৳80)", callback_data="zone_Inside Dhaka"),
+        types.InlineKeyboardButton("🌍 Outside Dhaka (+৳150)", callback_data="zone_Outside Dhaka"),
+    )
+    bot.send_message(chat_id, "📦 ডেলিভারি জোন বেছে নিন:", reply_markup=markup)
+
+
+# ─── Callback Query Router ───────────────────────────────────────────────────
+@bot.callback_query_handler(func=lambda call: True)
+def callback_router(call):
+    chat_id = call.message.chat.id
+    data = call.data
+    bot.answer_callback_query(call.id)
+
+    # ── Admin: status update ──────────────────────────────────────────────────
+    if data.startswith("upd_"):
+        parts = data.split("_", 2)
+        order_id = int(parts[1])
+        new_status = parts[2]
+        update_order_status(order_id, new_status)
+        order = get_order(order_id)
+        bot.edit_message_caption(
+            caption=call.message.caption + f"\n\n✅ স্ট্যাটাস আপডেট: **{new_status}**",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            parse_mode="Markdown"
+        ) if call.message.photo else bot.edit_message_text(
+            text=call.message.text + f"\n\n✅ স্ট্যাটাস আপডেট: **{new_status}**",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            parse_mode="Markdown"
+        )
+        if order:
+            try:
+                bot.send_message(
+                    order[1],
+                    f"{STATUS_EMOJI.get(new_status, '')} **আপনার অর্ডার #{order_id} স্ট্যাটাস আপডেট হয়েছে:**\n"
+                    f"নতুন স্ট্যাটাস: **{new_status}**",
+                    parse_mode="Markdown"
+                )
+            except Exception:
+                pass
+        return
+
+    # ── Wallet: withdrawal request ────────────────────────────────────────────
+    if data == "withdraw_request":
+        balance = get_wallet_balance(chat_id)
+        if balance <= 0:
+            bot.send_message(chat_id, "❌ আপনার ওয়ালেটে পর্যাপ্ত ব্যালেন্স নেই।")
+            return
+        msg = bot.send_message(chat_id, f"💸 উইথড্র করতে চান কত টাকা? (সর্বোচ্চ ৳{balance:.0f})\nআপনার বিকাশ নম্বর সহ লিখুন। উদাহরণ:\n`500 01XXXXXXXXX`", parse_mode="Markdown")
+        bot.register_next_step_handler(msg, process_withdrawal, balance)
+        return
+
+    # ── Order flow ────────────────────────────────────────────────────────────
+    if data.startswith("product_"):
+        product = data[len("product_"):]
+        order_data[chat_id] = {'product': product, 'step': 'color'}
+        send_color_menu(chat_id)
+
+    elif data.startswith("color_"):
+        color = data[len("color_"):]
+        if chat_id not in order_data:
+            send_main_menu(chat_id)
+            return
+        order_data[chat_id]['color'] = color
+        order_data[chat_id]['step'] = 'size'
+        send_size_menu(chat_id)
+
+    elif data.startswith("size_"):
+        size = data[len("size_"):]
+        if chat_id not in order_data:
+            send_main_menu(chat_id)
+            return
+        order_data[chat_id]['size'] = size
+        order_data[chat_id]['step'] = 'design'
+        bot.send_message(chat_id, "🎨 এখন আপনার ডিজাইনটি (PNG/JPG) পাঠান।")
+
+    elif data.startswith("psize_"):
+        print_size = data[len("psize_"):]
+        if chat_id not in order_data:
+            send_main_menu(chat_id)
+            return
+        order_data[chat_id]['print_size'] = print_size
+        order_data[chat_id]['step'] = 'quantity'
+        msg = bot.send_message(chat_id, "🔢 কতটি পিস লাগবে? (সংখ্যায় লিখুন)")
+        bot.register_next_step_handler(msg, process_quantity)
+
+    elif data.startswith("zone_"):
+        zone = data[len("zone_"):]
+        if chat_id not in order_data:
+            send_main_menu(chat_id)
+            return
+        order_data[chat_id]['delivery_zone'] = zone
+        d = order_data[chat_id]
+        unit = calc_unit_price(d['product'], d['size'], d['print_size'])
+        delivery = DELIVERY_CHARGES[zone]
+        total = unit * d['quantity'] + delivery
+        order_data[chat_id]['unit_price'] = unit
+        order_data[chat_id]['delivery_charge'] = delivery
+        order_data[chat_id]['total_price'] = total
+        summary = order_summary_text(d, unit, delivery, total)
+        msg = bot.send_message(
+            chat_id,
+            summary + "\n\n📍 এবার আপনার **ডেলিভারি ঠিকানা ও ফোন নম্বর** দিন:",
+            parse_mode="Markdown"
+        )
+        bot.register_next_step_handler(msg, process_contact)
+
+
+# ─── Next-step Handlers ───────────────────────────────────────────────────────
+def process_withdrawal(message, balance):
+    chat_id = message.chat.id
+    try:
+        parts = message.text.strip().split()
+        amount = float(parts[0])
+        bkash = parts[1] if len(parts) > 1 else "N/A"
+        if amount > balance:
+            bot.send_message(chat_id, "❌ ব্যালেন্স অপর্যাপ্ত।")
+            return
+        credit_wallet(chat_id, -amount)
+        create_withdrawal(chat_id, amount, bkash)
+        bot.send_message(chat_id, f"✅ উইথড্র রিকোয়েস্ট পাঠানো হয়েছে।\nপরিমাণ: ৳{amount:.0f}\nবিকাশ: {bkash}\n\nআমাদের টিম শীঘ্রই পাঠিয়ে দেবে। 😊")
+        try:
+            bot.send_message(ADMIN_CHAT_ID, f"💸 **উইথড্র রিকোয়েস্ট**\nUser: `{chat_id}`\nপরিমাণ: ৳{amount:.0f}\nবিকাশ: {bkash}", parse_mode="Markdown")
+        except Exception:
+            pass
+    except Exception:
+        bot.send_message(chat_id, "❌ সঠিকভাবে লিখুন। উদাহরণ: `500 01XXXXXXXXX`", parse_mode="Markdown")
+    send_main_menu(chat_id)
 
 
 @bot.message_handler(content_types=['photo'])
 def handle_design(message):
     chat_id = message.chat.id
-    if chat_id not in order_data:
-        bot.send_message(chat_id, "আগে 🛍️ New Order বাটনে ক্লিক করে প্রোডাক্ট সিলেক্ট করুন।")
+    d = order_data.get(chat_id)
+    if not d or d.get('step') != 'design':
+        bot.send_message(chat_id, "আগে 🛍️ Shop থেকে প্রোডাক্ট সিলেক্ট করুন।")
         return
-
-    file_info = bot.get_file(message.photo[-1].file_id)
-    downloaded_file = bot.download_file(file_info.file_path)
-
-    file_name = f"design_{chat_id}.jpg"
-    with open(file_name, 'wb') as f:
-        f.write(downloaded_file)
-
-    order_data[chat_id]['design_file'] = file_name
-    order_data[chat_id]['file_id'] = message.photo[-1].file_id
-
-    bot.send_message(chat_id, "🎨 ডিজাইন পেয়েছি! এবার আপনার ডেলিভারি ঠিকানা এবং ফোন নম্বরটি দিন।")
-    bot.register_next_step_handler(message, process_order)
+    order_data[chat_id]['design_file_id'] = message.photo[-1].file_id
+    order_data[chat_id]['step'] = 'print_size'
+    send_print_size_menu(chat_id)
 
 
-def process_order(message):
+def process_quantity(message):
     chat_id = message.chat.id
-
     if chat_id not in order_data:
         send_main_menu(chat_id)
         return
-
-    contact_info = message.text
-    product = order_data[chat_id]['product']
-    file_id = order_data[chat_id].get('file_id')
-    username = f"@{message.from_user.username}" if message.from_user.username else f"ID: {chat_id}"
-
-    order_data[chat_id]['contact_info'] = contact_info
-    order_data[chat_id]['username'] = username
-
-    summary = (
-        f"📋 **অর্ডার সামারি**\n"
-        f"━━━━━━━━━━━━━━\n"
-        f"🛍 প্রোডাক্ট: {product}\n"
-        f"📍 কন্টাক্ট ডিটেইলস: {contact_info}\n"
-        f"━━━━━━━━━━━━━━\n"
-        f"💰 এখন আপনার **বিকাশ ট্রানজেকশন আইডি** পাঠান।\n"
-        f"বিকাশ নম্বর: **01XXXXXXXXX**"
-    )
-    bot.send_message(chat_id, summary, parse_mode="Markdown")
-    bot.register_next_step_handler(message, process_payment, file_id, product, contact_info, username)
+    try:
+        qty = int(message.text.strip())
+        if qty < 1:
+            raise ValueError
+        order_data[chat_id]['quantity'] = qty
+        order_data[chat_id]['step'] = 'delivery'
+        send_delivery_zone_menu(chat_id)
+    except ValueError:
+        msg = bot.send_message(chat_id, "❌ সঠিক সংখ্যা দিন (যেমন: 2)")
+        bot.register_next_step_handler(msg, process_quantity)
 
 
-def process_payment(message, file_id, product, contact_info, username):
+def process_contact(message):
     chat_id = message.chat.id
-    trx_id = message.text
+    if chat_id not in order_data:
+        send_main_menu(chat_id)
+        return
+    order_data[chat_id]['contact_info'] = message.text
+    d = order_data[chat_id]
+    bkash_msg = bot.send_message(
+        chat_id,
+        f"💰 মোট পরিশোধযোগ্য: **৳{d['total_price']:.0f}**\n\n"
+        f"বিকাশে পাঠান: `01XXXXXXXXX`\n"
+        f"পাঠানোর পর আপনার **বিকাশ ট্রানজেকশন আইডি** পাঠান।",
+        parse_mode="Markdown"
+    )
+    bot.register_next_step_handler(bkash_msg, process_trx)
+
+
+def process_trx(message):
+    chat_id = message.chat.id
+    if chat_id not in order_data:
+        send_main_menu(chat_id)
+        return
+    d = order_data[chat_id]
+    d['trx_id'] = message.text
+    username = f"@{message.from_user.username}" if message.from_user.username else f"ID:{chat_id}"
+
+    order_id = create_order(
+        chat_id=chat_id,
+        product=d['product'],
+        color=d['color'],
+        size=d['size'],
+        print_size=d['print_size'],
+        quantity=d['quantity'],
+        unit_price=d['unit_price'],
+        delivery_charge=d['delivery_charge'],
+        total_price=d['total_price'],
+        design_file_id=d.get('design_file_id'),
+        contact_info=d['contact_info'],
+        trx_id=d['trx_id'],
+        delivery_zone=d['delivery_zone']
+    )
 
     bot.send_message(
         chat_id,
-        "✅ পেমেন্ট ডিটেইলস পেয়েছি! আপনার অর্ডার কনফার্ম হয়েছে। আমাদের টিম শীঘ্রই আপনাকে কল করবে। 😊"
+        f"✅ **পেমেন্ট ডিটেইলস পেয়েছি!**\n"
+        f"আপনার অর্ডার কনফার্ম হয়েছে।\n\n"
+        f"📦 **Order ID: #{order_id}**\n"
+        f"এই ID দিয়ে আপনি অর্ডার ট্র্যাক করতে পারবেন।\n\n"
+        f"আমাদের টিম শীঘ্রই আপনাকে কল করবে। 😊",
+        parse_mode="Markdown"
     )
 
     order_data.pop(chat_id, None)
-
+    notify_admin(d, order_id, username, d['unit_price'], d['delivery_charge'], d['total_price'])
     send_main_menu(chat_id, "নতুন কিছু করতে নিচের মেনু ব্যবহার করুন:")
 
-    admin_text = (
-        f"🆕 **নতুন অর্ডার এসেছে!**\n"
-        f"━━━━━━━━━━━━━━\n"
-        f"👤 কাস্টমার: {username}\n"
-        f"🛍 প্রোডাক্ট: {product}\n"
-        f"📍 কন্টাক্ট ডিটেইলস: {contact_info}\n"
-        f"💳 বিকাশ ট্রানজেকশন আইডি: {trx_id}\n"
-        f"━━━━━━━━━━━━━━"
-    )
 
-    try:
-        if file_id:
-            bot.send_photo(ADMIN_CHAT_ID, file_id, caption=admin_text, parse_mode="Markdown")
-        else:
-            bot.send_message(ADMIN_CHAT_ID, admin_text, parse_mode="Markdown")
-    except Exception as e:
-        print(f"Admin notification failed: {e}")
-
-
+# ─── Fallback ─────────────────────────────────────────────────────────────────
 @bot.message_handler(func=lambda message: True)
 def fallback(message):
     send_main_menu(message.chat.id)

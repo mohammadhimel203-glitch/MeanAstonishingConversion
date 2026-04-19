@@ -8,10 +8,10 @@ def init_db():
     c = conn.cursor()
 
     c.execute('''CREATE TABLE IF NOT EXISTS users (
-        chat_id     INTEGER PRIMARY KEY,
-        username    TEXT,
+        chat_id        INTEGER PRIMARY KEY,
+        username       TEXT,
         wallet_balance REAL DEFAULT 0,
-        created_at  TEXT
+        created_at     TEXT
     )''')
 
     c.execute('''CREATE TABLE IF NOT EXISTS orders (
@@ -31,16 +31,34 @@ def init_db():
         delivery_zone   TEXT,
         status          TEXT DEFAULT 'Pending',
         created_at      TEXT,
+        sale_price      REAL DEFAULT 0,
+        profit          REAL DEFAULT 0,
         FOREIGN KEY (chat_id) REFERENCES users(chat_id)
     )''')
 
+    # Migrate existing DB: add columns if they don't exist yet
+    for col, definition in [('sale_price', 'REAL DEFAULT 0'), ('profit', 'REAL DEFAULT 0')]:
+        try:
+            c.execute(f'ALTER TABLE orders ADD COLUMN {col} {definition}')
+        except Exception:
+            pass
+
     c.execute('''CREATE TABLE IF NOT EXISTS withdrawal_requests (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        chat_id     INTEGER,
-        amount      REAL,
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id      INTEGER,
+        amount       REAL,
         bkash_number TEXT,
-        status      TEXT DEFAULT 'Pending',
-        created_at  TEXT
+        status       TEXT DEFAULT 'Pending',
+        created_at   TEXT
+    )''')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS wallet_adjustments (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id    INTEGER,
+        amount     REAL,
+        reason     TEXT,
+        admin_id   INTEGER,
+        created_at TEXT
     )''')
 
     conn.commit()
@@ -81,20 +99,41 @@ def credit_wallet(chat_id, amount):
     conn.close()
 
 
+def adjust_wallet(chat_id, amount, admin_id, reason="Manual adjustment"):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('UPDATE users SET wallet_balance = wallet_balance + ? WHERE chat_id = ?', (amount, chat_id))
+    c.execute(
+        'INSERT INTO wallet_adjustments (chat_id, amount, reason, admin_id, created_at) VALUES (?, ?, ?, ?, ?)',
+        (chat_id, amount, reason, admin_id, datetime.now().isoformat())
+    )
+    conn.commit()
+    conn.close()
+    # Return new balance
+    conn2 = sqlite3.connect(DB_PATH)
+    c2 = conn2.cursor()
+    c2.execute('SELECT wallet_balance FROM users WHERE chat_id = ?', (chat_id,))
+    row = c2.fetchone()
+    conn2.close()
+    return row[0] if row else 0.0
+
+
 def create_order(chat_id, product, color, size, print_size, quantity,
                  unit_price, delivery_charge, total_price,
-                 design_file_id, contact_info, trx_id, delivery_zone):
+                 design_file_id, contact_info, trx_id, delivery_zone,
+                 sale_price=0, profit=0):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute('''INSERT INTO orders
         (chat_id, product, color, size, print_size, quantity,
          unit_price, delivery_charge, total_price,
-         design_file_id, contact_info, trx_id, delivery_zone, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?)''',
+         design_file_id, contact_info, trx_id, delivery_zone,
+         status, created_at, sale_price, profit)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)''',
         (chat_id, product, color, size, print_size, quantity,
          unit_price, delivery_charge, total_price,
          design_file_id, contact_info, trx_id, delivery_zone,
-         datetime.now().isoformat()))
+         datetime.now().isoformat(), sale_price, profit))
     order_id = c.lastrowid
     conn.commit()
     conn.close()

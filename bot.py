@@ -3,7 +3,7 @@ from telebot import types
 import os
 from database import (
     init_db, get_or_create_user, get_wallet_balance, credit_wallet,
-    create_order, get_order, get_user_orders, get_user_returns,
+    adjust_wallet, create_order, get_order, get_user_orders, get_user_returns,
     get_active_orders, update_order_status, create_withdrawal
 )
 
@@ -73,10 +73,12 @@ def order_summary_text(data, unit_price, delivery, total):
 
 
 def notify_admin(data, order_id, username, unit_price, delivery, total):
+    sale  = data.get('sale_price', 0)
+    profit = data.get('profit', 0)
     text = (
         f"🆕 **নতুন অর্ডার #{order_id}**\n"
         f"━━━━━━━━━━━━━━\n"
-        f"👤 কাস্টমার  : {username}\n"
+        f"👤 ভেন্ডর    : {username}\n"
         f"🛍 প্রোডাক্ট : {data['product']}\n"
         f"🎨 রঙ        : {data['color']}\n"
         f"📐 সাইজ      : {data['size']}\n"
@@ -85,7 +87,10 @@ def notify_admin(data, order_id, username, unit_price, delivery, total):
         f"📦 ডেলিভারি  : {data['delivery_zone']}\n"
         f"📍 কন্টাক্ট  : {data['contact_info']}\n"
         f"💳 bKash TRX : {data['trx_id']}\n"
-        f"💰 মোট       : ৳{total}\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💵 বেজ মূল্য : ৳{total}\n"
+        f"🏷 সেল মূল্য : ৳{sale}\n"
+        f"📈 প্রফিট    : ৳{profit}\n"
         f"━━━━━━━━━━━━━━"
     )
     markup = types.InlineKeyboardMarkup(row_width=2)
@@ -185,6 +190,51 @@ def admin_credit(message):
         bot.send_message(target_id, f"💰 আপনার ওয়ালেটে ৳{amount} যোগ হয়েছে!")
     except Exception as e:
         bot.send_message(message.chat.id, f"❌ Error: {e}")
+
+
+@bot.message_handler(commands=['adjust'])
+def admin_adjust(message):
+    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+        bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
+        return
+    parts = message.text.split(None, 3)
+    if len(parts) < 3:
+        bot.send_message(
+            message.chat.id,
+            "ব্যবহার: `/adjust <user_id> <amount> [কারণ]`\n"
+            "উদাহরণ:\n"
+            "`/adjust 123456789 200 রিটার্ন বোনাস`\n"
+            "`/adjust 123456789 -100 জরিমানা`",
+            parse_mode="Markdown"
+        )
+        return
+    try:
+        target_id = int(parts[1])
+        amount    = float(parts[2])
+        reason    = parts[3] if len(parts) == 4 else "Manual adjustment"
+        new_balance = adjust_wallet(target_id, amount, message.chat.id, reason)
+        action = "যোগ" if amount >= 0 else "কাটা"
+        bot.send_message(
+            message.chat.id,
+            f"✅ ৳{abs(amount):.0f} {action} হয়েছে → `{target_id}`\n"
+            f"কারণ: {reason}\n"
+            f"নতুন ব্যালেন্স: ৳{new_balance:.2f}",
+            parse_mode="Markdown"
+        )
+        try:
+            emoji = "💰" if amount >= 0 else "💸"
+            bot.send_message(
+                target_id,
+                f"{emoji} **ওয়ালেট আপডেট**\n"
+                f"{'যোগ' if amount >= 0 else 'কাটা'} হয়েছে: ৳{abs(amount):.0f}\n"
+                f"কারণ: {reason}\n"
+                f"বর্তমান ব্যালেন্স: ৳{new_balance:.2f}",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+    except ValueError:
+        bot.send_message(message.chat.id, "❌ সঠিক user_id ও amount দিন।")
 
 
 # ─── Main Menu Buttons ───────────────────────────────────────────────────────
@@ -375,15 +425,33 @@ def callback_router(call):
             print(f"Edit message failed: {e}")
 
         if order:
-            try:
-                bot.send_message(
-                    order[1],
-                    f"{STATUS_EMOJI.get(new_status, '')} **আপনার অর্ডার #{order_id} স্ট্যাটাস আপডেট হয়েছে:**\n"
-                    f"নতুন স্ট্যাটাস: **{new_status}**",
-                    parse_mode="Markdown"
-                )
-            except Exception:
-                pass
+            # order indices: 0:id,1:chat_id,...,14:status,15:created_at,16:sale_price,17:profit
+            vendor_chat_id = order[1]
+            profit = order[17] if len(order) > 17 else 0
+
+            # Auto-credit profit when delivered
+            if new_status == 'Delivered' and profit and profit > 0:
+                credit_wallet(vendor_chat_id, profit)
+                try:
+                    bot.send_message(
+                        vendor_chat_id,
+                        f"🎉 **অর্ডার #{order_id} ডেলিভার হয়েছে!**\n"
+                        f"📈 আপনার প্রফিট **৳{profit:.0f}** ওয়ালেটে যোগ হয়েছে।\n"
+                        f"💰 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(vendor_chat_id):.2f}",
+                        parse_mode="Markdown"
+                    )
+                except Exception:
+                    pass
+            else:
+                try:
+                    bot.send_message(
+                        vendor_chat_id,
+                        f"{STATUS_EMOJI.get(new_status, '')} **আপনার অর্ডার #{order_id} স্ট্যাটাস আপডেট হয়েছে:**\n"
+                        f"নতুন স্ট্যাটাস: **{new_status}**",
+                        parse_mode="Markdown"
+                    )
+                except Exception:
+                    pass
         return
 
     # ── Wallet: withdrawal request ────────────────────────────────────────────
@@ -446,13 +514,48 @@ def callback_router(call):
         summary = order_summary_text(d, unit, delivery, total)
         msg = bot.send_message(
             chat_id,
-            summary + "\n\n📍 এবার আপনার **ডেলিভারি ঠিকানা ও ফোন নম্বর** দিন:",
+            summary + (
+                f"\n\n🏷 **আপনার কাস্টমারের কাছ থেকে কত টাকা নেবেন?**\n"
+                f"_(আপনার সেল প্রাইস লিখুন — বেজ মূল্য ৳{total:.0f})_"
+            ),
             parse_mode="Markdown"
         )
-        bot.register_next_step_handler(msg, process_contact)
+        bot.register_next_step_handler(msg, process_sale_price)
 
 
 # ─── Next-step Handlers ───────────────────────────────────────────────────────
+def process_sale_price(message):
+    chat_id = message.chat.id
+    if chat_id not in order_data:
+        send_main_menu(chat_id)
+        return
+    try:
+        sale_price = float(message.text.strip())
+        base_total = order_data[chat_id]['total_price']
+        if sale_price < base_total:
+            msg = bot.send_message(
+                chat_id,
+                f"⚠️ সেল প্রাইস বেজ মূল্যের (৳{base_total:.0f}) চেয়ে কম হতে পারবে না।\nআবার লিখুন:",
+                parse_mode="Markdown"
+            )
+            bot.register_next_step_handler(msg, process_sale_price)
+            return
+        profit = sale_price - base_total
+        order_data[chat_id]['sale_price'] = sale_price
+        order_data[chat_id]['profit'] = profit
+        msg = bot.send_message(
+            chat_id,
+            f"✅ সেল প্রাইস: ৳{sale_price:.0f}\n"
+            f"📈 আপনার প্রফিট হবে: **৳{profit:.0f}** (ডেলিভারির পর ওয়ালেটে যোগ হবে)\n\n"
+            f"📍 এবার আপনার **ডেলিভারি ঠিকানা ও ফোন নম্বর** দিন:",
+            parse_mode="Markdown"
+        )
+        bot.register_next_step_handler(msg, process_contact)
+    except ValueError:
+        msg = bot.send_message(chat_id, "❌ সংখ্যায় লিখুন (যেমন: 900)")
+        bot.register_next_step_handler(msg, process_sale_price)
+
+
 def process_withdrawal(message, balance):
     chat_id = message.chat.id
     try:
@@ -542,7 +645,9 @@ def process_trx(message):
         design_file_id=d.get('design_file_id'),
         contact_info=d['contact_info'],
         trx_id=d['trx_id'],
-        delivery_zone=d['delivery_zone']
+        delivery_zone=d['delivery_zone'],
+        sale_price=d.get('sale_price', 0),
+        profit=d.get('profit', 0)
     )
 
     bot.send_message(

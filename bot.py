@@ -4,7 +4,8 @@ import os
 from database import (
     init_db, get_or_create_user, get_wallet_balance, credit_wallet,
     adjust_wallet, create_order, get_order, get_user_orders, get_user_returns,
-    get_active_orders, update_order_status, create_withdrawal, get_user_stats
+    get_active_orders, update_order_status, create_withdrawal, get_user_stats,
+    add_product, get_all_products, get_product, deactivate_product
 )
 
 TOKEN       = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -35,6 +36,7 @@ STATUS_EMOJI = {
 }
 
 order_data = {}
+admin_add_product_data = {}   # temp state for /addproduct flow
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -42,6 +44,7 @@ def send_main_menu(chat_id, text="আপনাকে কীভাবে সা�
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
     markup.add(
         types.KeyboardButton("🛍️ Shop"),
+        types.KeyboardButton("📂 Product Catalog"),
         types.KeyboardButton("💰 Wallet"),
         types.KeyboardButton("📦 My Orders"),
         types.KeyboardButton("🚚 Track"),
@@ -51,8 +54,9 @@ def send_main_menu(chat_id, text="আপনাকে কীভাবে সা�
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode="Markdown")
 
 
-def calc_unit_price(product, size, print_size):
-    return BASE_PRICES[product] + SIZE_EXTRA[size] + PRINT_SIZE_EXTRA[print_size]
+def calc_unit_price(product, size, print_size, base_price=None):
+    bp = base_price if base_price is not None else BASE_PRICES.get(product, 0)
+    return bp + SIZE_EXTRA[size] + PRINT_SIZE_EXTRA[print_size]
 
 
 def order_summary_text(data, unit_price, delivery, total):
@@ -238,6 +242,95 @@ def admin_adjust(message):
         bot.send_message(message.chat.id, "❌ সঠিক user_id ও amount দিন।")
 
 
+@bot.message_handler(commands=['addproduct'])
+def admin_add_product(message):
+    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+        bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
+        return
+    admin_add_product_data[message.chat.id] = {}
+    msg = bot.send_message(message.chat.id, "📝 নতুন প্রোডাক্টের **নাম** লিখুন:", parse_mode="Markdown")
+    bot.register_next_step_handler(msg, ap_get_name)
+
+
+def ap_get_name(message):
+    admin_add_product_data[message.chat.id]['name'] = message.text.strip()
+    msg = bot.send_message(message.chat.id, "📁 **ক্যাটাগরি** লিখুন (যেমন: T-Shirt, Hoodie):", parse_mode="Markdown")
+    bot.register_next_step_handler(msg, ap_get_category)
+
+
+def ap_get_category(message):
+    admin_add_product_data[message.chat.id]['category'] = message.text.strip()
+    msg = bot.send_message(message.chat.id, "💵 **বেজ মূল্য** লিখুন (সংখ্যায়):", parse_mode="Markdown")
+    bot.register_next_step_handler(msg, ap_get_price)
+
+
+def ap_get_price(message):
+    try:
+        price = float(message.text.strip())
+        admin_add_product_data[message.chat.id]['base_price'] = price
+        msg = bot.send_message(
+            message.chat.id,
+            "🖼 প্রোডাক্টের **ছবি** পাঠান।\nছবি না থাকলে /skip লিখুন।",
+            parse_mode="Markdown"
+        )
+        bot.register_next_step_handler(msg, ap_get_image)
+    except ValueError:
+        msg = bot.send_message(message.chat.id, "❌ সংখ্যায় লিখুন (যেমন: 500)")
+        bot.register_next_step_handler(msg, ap_get_price)
+
+
+def ap_get_image(message):
+    chat_id = message.chat.id
+    d = admin_add_product_data.get(chat_id, {})
+    image_file_id = None
+    if message.photo:
+        image_file_id = message.photo[-1].file_id
+    elif message.text and message.text.strip() == '/skip':
+        image_file_id = None
+    else:
+        msg = bot.send_message(chat_id, "ছবি পাঠান অথবা /skip লিখুন।")
+        bot.register_next_step_handler(msg, ap_get_image)
+        return
+
+    product_id = add_product(
+        name=d['name'],
+        category=d['category'],
+        base_price=d['base_price'],
+        image_file_id=image_file_id
+    )
+    admin_add_product_data.pop(chat_id, None)
+    bot.send_message(
+        chat_id,
+        f"✅ **প্রোডাক্ট যোগ হয়েছে!**\n"
+        f"🆔 ID: `{product_id}`\n"
+        f"🏷 নাম: {d['name']}\n"
+        f"📁 ক্যাটাগরি: {d['category']}\n"
+        f"💵 বেজ মূল্য: ৳{d['base_price']:.0f}",
+        parse_mode="Markdown"
+    )
+
+
+@bot.message_handler(commands=['removeproduct'])
+def admin_remove_product(message):
+    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+        bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
+        return
+    parts = message.text.split()
+    if len(parts) != 2:
+        bot.send_message(message.chat.id, "ব্যবহার: `/removeproduct <product_id>`", parse_mode="Markdown")
+        return
+    try:
+        product_id = int(parts[1])
+        p = get_product(product_id)
+        if not p:
+            bot.send_message(message.chat.id, "❌ প্রোডাক্ট পাওয়া যায়নি।")
+            return
+        deactivate_product(product_id)
+        bot.send_message(message.chat.id, f"✅ **{p[1]}** ক্যাটালগ থেকে সরানো হয়েছে।", parse_mode="Markdown")
+    except ValueError:
+        bot.send_message(message.chat.id, "❌ সঠিক product ID দিন।")
+
+
 # ─── Main Menu Buttons ───────────────────────────────────────────────────────
 @bot.message_handler(func=lambda m: m.text == "🛍️ Shop")
 def shop(message):
@@ -317,6 +410,36 @@ def support(message):
         "📞 **সাপোর্টের জন্য যোগাযোগ করুন:**\nTelegram: @himelian\\_hamlet",
         parse_mode="Markdown"
     )
+
+
+@bot.message_handler(func=lambda m: m.text == "📂 Product Catalog")
+def product_catalog(message):
+    chat_id = message.chat.id
+    products = get_all_products()
+    if not products:
+        bot.send_message(chat_id, "📂 এখনো কোনো প্রোডাক্ট যোগ করা হয়নি।\nঅ্যাডমিন শীঘ্রই ক্যাটালগ আপডেট করবে।")
+        return
+    bot.send_message(chat_id, f"📂 **প্রোডাক্ট ক্যাটালগ** ({len(products)} টি প্রোডাক্ট)", parse_mode="Markdown")
+    for p in products:
+        # p: 0:id, 1:name, 2:category, 3:base_price, 4:image_file_id, 5:is_active, 6:created_at
+        caption = (
+            f"🏷 **{p[1]}**\n"
+            f"📁 ক্যাটাগরি: {p[2]}\n"
+            f"💵 বেজ মূল্য: ৳{p[3]:.0f}\n"
+            f"_(আপনি এর উপরে নিজের মার্জিন যোগ করতে পারবেন)_"
+        )
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton(
+            f"🛒 অর্ডার করুন — {p[1]}",
+            callback_data=f"catalog_{p[0]}"
+        ))
+        try:
+            if p[4]:
+                bot.send_photo(chat_id, p[4], caption=caption, parse_mode="Markdown", reply_markup=markup)
+            else:
+                bot.send_message(chat_id, caption, parse_mode="Markdown", reply_markup=markup)
+        except Exception as e:
+            print(f"Catalog send failed: {e}")
 
 
 @bot.message_handler(func=lambda m: m.text == "📊 Sales Report")
@@ -494,6 +617,26 @@ def callback_router(call):
                     pass
         return
 
+    # ── Catalog: start order from catalog product ─────────────────────────────
+    if data.startswith("catalog_"):
+        product_id = int(data[len("catalog_"):])
+        p = get_product(product_id)
+        if not p:
+            bot.send_message(chat_id, "❌ প্রোডাক্টটি পাওয়া যায়নি।")
+            return
+        order_data[chat_id] = {
+            'product': p[1],
+            'catalog_base_price': p[3],
+            'step': 'color'
+        }
+        bot.send_message(
+            chat_id,
+            f"🛒 **{p[1]}** অর্ডার শুরু হচ্ছে...\n💵 বেজ মূল্য: ৳{p[3]:.0f}",
+            parse_mode="Markdown"
+        )
+        send_color_menu(chat_id)
+        return
+
     # ── Wallet: withdrawal request ────────────────────────────────────────────
     if data == "withdraw_request":
         balance = get_wallet_balance(chat_id)
@@ -545,7 +688,7 @@ def callback_router(call):
             return
         order_data[chat_id]['delivery_zone'] = zone
         d = order_data[chat_id]
-        unit = calc_unit_price(d['product'], d['size'], d['print_size'])
+        unit = calc_unit_price(d['product'], d['size'], d['print_size'], d.get('catalog_base_price'))
         delivery = DELIVERY_CHARGES[zone]
         total = unit * d['quantity'] + delivery
         order_data[chat_id]['unit_price'] = unit

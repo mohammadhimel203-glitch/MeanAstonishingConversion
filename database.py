@@ -61,6 +61,56 @@ def init_db():
         created_at TEXT
     )''')
 
+    c.execute('''CREATE TABLE IF NOT EXISTS products (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        name          TEXT NOT NULL,
+        category      TEXT,
+        base_price    REAL NOT NULL,
+        image_file_id TEXT,
+        is_active     INTEGER DEFAULT 1,
+        created_at    TEXT
+    )''')
+
+    conn.commit()
+    conn.close()
+
+
+# ─── Product Catalog ──────────────────────────────────────────────────────────
+def add_product(name, category, base_price, image_file_id=None):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute(
+        'INSERT INTO products (name, category, base_price, image_file_id, is_active, created_at) VALUES (?, ?, ?, ?, 1, ?)',
+        (name, category, base_price, image_file_id, datetime.now().isoformat())
+    )
+    product_id = c.lastrowid
+    conn.commit()
+    conn.close()
+    return product_id
+
+
+def get_all_products():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('SELECT * FROM products WHERE is_active = 1 ORDER BY category, name')
+    products = c.fetchall()
+    conn.close()
+    return products
+
+
+def get_product(product_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('SELECT * FROM products WHERE id = ?', (product_id,))
+    product = c.fetchone()
+    conn.close()
+    return product
+
+
+def deactivate_product(product_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('UPDATE products SET is_active = 0 WHERE id = ?', (product_id,))
     conn.commit()
     conn.close()
 

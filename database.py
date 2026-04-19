@@ -184,6 +184,19 @@ def update_order_status(order_id, status):
     conn.close()
 
 
+def get_user_stats(chat_id):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) FROM orders WHERE chat_id = ?", (chat_id,))
+    total_orders = c.fetchone()[0]
+    c.execute("SELECT COUNT(*) FROM orders WHERE chat_id = ? AND status = 'Delivered'", (chat_id,))
+    total_delivered = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(profit), 0) FROM orders WHERE chat_id = ? AND status = 'Delivered'", (chat_id,))
+    total_profit = c.fetchone()[0]
+    conn.close()
+    return total_orders, total_delivered, total_profit
+
+
 def create_withdrawal(chat_id, amount, bkash_number):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()

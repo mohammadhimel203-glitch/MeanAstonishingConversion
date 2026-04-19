@@ -4,7 +4,7 @@ import os
 from database import (
     init_db, get_or_create_user, get_wallet_balance, credit_wallet,
     adjust_wallet, create_order, get_order, get_user_orders, get_user_returns,
-    get_active_orders, update_order_status, create_withdrawal
+    get_active_orders, update_order_status, create_withdrawal, get_user_stats
 )
 
 TOKEN       = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -45,6 +45,7 @@ def send_main_menu(chat_id, text="আপনাকে কীভাবে সা�
         types.KeyboardButton("💰 Wallet"),
         types.KeyboardButton("📦 My Orders"),
         types.KeyboardButton("🚚 Track"),
+        types.KeyboardButton("📊 Sales Report"),
         types.KeyboardButton("📞 Support"),
     )
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode="Markdown")
@@ -314,6 +315,27 @@ def support(message):
     bot.send_message(
         message.chat.id,
         "📞 **সাপোর্টের জন্য যোগাযোগ করুন:**\nTelegram: @himelian\\_hamlet",
+        parse_mode="Markdown"
+    )
+
+
+@bot.message_handler(func=lambda m: m.text == "📊 Sales Report")
+def sales_report(message):
+    chat_id = message.chat.id
+    total_orders, total_delivered, total_profit = get_user_stats(chat_id)
+    pending   = total_orders - total_delivered
+    balance   = get_wallet_balance(chat_id)
+    bot.send_message(
+        chat_id,
+        f"📊 **আপনার সেলস রিপোর্ট**\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"📦 মোট অর্ডার      : {total_orders} টি\n"
+        f"✅ ডেলিভার হয়েছে  : {total_delivered} টি\n"
+        f"🕐 চলমান অর্ডার   : {pending} টি\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"📈 মোট প্রফিট অর্জিত: **৳{total_profit:.2f}**\n"
+        f"💰 বর্তমান ওয়ালেট  : **৳{balance:.2f}**\n"
+        f"━━━━━━━━━━━━━━",
         parse_mode="Markdown"
     )
 

@@ -3,9 +3,13 @@ from telebot import types
 import os
 
 TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN')
+ADMIN_CHAT_ID = os.environ.get('ADMIN_CHAT_ID')
 
 if not TOKEN:
     raise ValueError("TELEGRAM_BOT_TOKEN environment variable is not set.")
+
+if not ADMIN_CHAT_ID:
+    raise ValueError("ADMIN_CHAT_ID environment variable is not set.")
 
 bot = telebot.TeleBot(TOKEN)
 
@@ -51,6 +55,9 @@ def handle_design(message):
     with open(file_name, 'wb') as f:
         f.write(downloaded_file)
 
+    order_data[chat_id]['design_file'] = file_name
+    order_data[chat_id]['file_id'] = message.photo[-1].file_id
+
     bot.send_message(chat_id, "🎨 ডিজাইন পেয়েছি! এবার আপনার ডেলিভারি ঠিকানা এবং ফোন নম্বরটি দিন।")
     bot.register_next_step_handler(message, process_order)
 
@@ -58,6 +65,8 @@ def process_order(message):
     chat_id = message.chat.id
     contact_info = message.text
     product = order_data[chat_id]['product']
+    file_id = order_data[chat_id].get('file_id')
+    username = f"@{message.from_user.username}" if message.from_user.username else f"ID: {chat_id}"
 
     summary = (
         f"📋 **অর্ডার রিকোয়েস্ট জমা হয়েছে**\n"
@@ -67,8 +76,29 @@ def process_order(message):
         f"━━━━━━━━━━━━━━\n"
         f"ধন্যবাদ! আপনার অর্ডার প্রিভিউ করে আমাদের প্রতিনিধি আপনাকে খুব দ্রুত কল করবে এবং পেমেন্ট ডিটেইলস জানিয়ে দিবে। 😊"
     )
-
     bot.send_message(chat_id, summary, parse_mode="Markdown")
+
+    admin_text = (
+        f"🆕 **নতুন অর্ডার এসেছে!**\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"👤 কাস্টমার: {username}\n"
+        f"🛍 প্রোডাক্ট: {product}\n"
+        f"📍 কন্টাক্ট ডিটেইলস: {contact_info}\n"
+        f"━━━━━━━━━━━━━━"
+    )
+
+    try:
+        if file_id:
+            bot.send_photo(
+                ADMIN_CHAT_ID,
+                file_id,
+                caption=admin_text,
+                parse_mode="Markdown"
+            )
+        else:
+            bot.send_message(ADMIN_CHAT_ID, admin_text, parse_mode="Markdown")
+    except Exception as e:
+        print(f"Admin notification failed: {e}")
 
 print("Bot is running...")
 bot.infinity_polling()

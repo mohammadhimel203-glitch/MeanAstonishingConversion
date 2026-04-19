@@ -400,6 +400,8 @@ def callback_router(call):
         parts = data.split("_", 2)
         order_id = int(parts[1])
         new_status = parts[2]
+        order_before = get_order(order_id)   # snapshot BEFORE update
+        old_status = order_before[14] if order_before else None
         update_order_status(order_id, new_status)
         order = get_order(order_id)
 
@@ -451,8 +453,8 @@ def callback_router(call):
             vendor_chat_id = order[1]
             profit = order[17] if len(order) > 17 else 0
 
-            # Auto-credit profit when delivered
             if new_status == 'Delivered' and profit and profit > 0:
+                # Credit profit on delivery
                 credit_wallet(vendor_chat_id, profit)
                 try:
                     bot.send_message(
@@ -464,7 +466,23 @@ def callback_router(call):
                     )
                 except Exception:
                     pass
+
+            elif new_status == 'Returned' and old_status == 'Delivered' and profit and profit > 0:
+                # Deduct profit only if it was previously credited (order was Delivered before)
+                credit_wallet(vendor_chat_id, -profit)
+                try:
+                    bot.send_message(
+                        vendor_chat_id,
+                        f"↩️ **অর্ডার #{order_id} রিটার্ন হয়েছে।**\n"
+                        f"📉 পূর্বে যোগ হওয়া প্রফিট **৳{profit:.0f}** ওয়ালেট থেকে কাটা হয়েছে।\n"
+                        f"💰 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(vendor_chat_id):.2f}",
+                        parse_mode="Markdown"
+                    )
+                except Exception:
+                    pass
+
             else:
+                # Generic status update notification
                 try:
                     bot.send_message(
                         vendor_chat_id,

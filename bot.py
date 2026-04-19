@@ -330,17 +330,50 @@ def callback_router(call):
         new_status = parts[2]
         update_order_status(order_id, new_status)
         order = get_order(order_id)
-        bot.edit_message_caption(
-            caption=call.message.caption + f"\n\n✅ স্ট্যাটাস আপডেট: **{new_status}**",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown"
-        ) if call.message.photo else bot.edit_message_text(
-            text=call.message.text + f"\n\n✅ স্ট্যাটাস আপডেট: **{new_status}**",
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            parse_mode="Markdown"
-        )
+
+        # Rebuild fresh buttons — all statuses except the current one
+        new_markup = types.InlineKeyboardMarkup(row_width=2)
+        for s in STATUSES:
+            if s != new_status:
+                new_markup.add(types.InlineKeyboardButton(
+                    f"{STATUS_EMOJI.get(s, '')} → {s}",
+                    callback_data=f"upd_{order_id}_{s}"
+                ))
+
+        # Rebuild clean order caption from DB
+        if order:
+            updated_caption = (
+                f"📦 **অর্ডার #{order[0]}** — {STATUS_EMOJI.get(new_status, '')} **{new_status}**\n"
+                f"👤 User ID: `{order[1]}`\n"
+                f"🛍 {order[2]} | 🎨 {order[3]} | 📐 {order[4]}\n"
+                f"🖨 {order[5]} | 🔢 {order[6]} পিস\n"
+                f"📍 {order[11]}\n"
+                f"💰 ৳{order[9]} | 💳 {order[12]}\n"
+                f"🕐 {order[15][:10]}"
+            )
+        else:
+            updated_caption = call.message.caption or call.message.text or ""
+
+        try:
+            if call.message.photo:
+                bot.edit_message_caption(
+                    caption=updated_caption,
+                    chat_id=call.message.chat.id,
+                    message_id=call.message.message_id,
+                    parse_mode="Markdown",
+                    reply_markup=new_markup
+                )
+            else:
+                bot.edit_message_text(
+                    text=updated_caption,
+                    chat_id=call.message.chat.id,
+                    message_id=call.message.message_id,
+                    parse_mode="Markdown",
+                    reply_markup=new_markup
+                )
+        except Exception as e:
+            print(f"Edit message failed: {e}")
+
         if order:
             try:
                 bot.send_message(

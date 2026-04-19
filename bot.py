@@ -34,8 +34,7 @@ def callback_query(call):
     bot.answer_callback_query(call.id)
     bot.send_message(
         chat_id,
-        f"✅ আপনি **{call.data}** বেছে নিয়েছেন।\n\nএবার আপনার ব্র্যান্ডের **ডিজাইনটি (Image/PNG)** ফাইল হিসেবে পাঠান।",
-        parse_mode="Markdown"
+        f"✅ আপনি **{call.data}** বেছে নিয়েছেন।\n\nএবার আপনার ব্র্যান্ডের **ডিজাইনটি (Image/PNG)** ফাইল হিসেবে পাঠান।"
     )
 
 @bot.message_handler(content_types=['photo'])
@@ -48,26 +47,27 @@ def handle_design(message):
     file_info = bot.get_file(message.photo[-1].file_id)
     downloaded_file = bot.download_file(file_info.file_path)
 
-    with open(f"design_{chat_id}.jpg", 'wb') as f:
+    file_name = f"design_{chat_id}.jpg"
+    with open(file_name, 'wb') as f:
         f.write(downloaded_file)
 
-    bot.send_message(chat_id, "🎨 ডিজাইন পেয়েছি! এবার আপনার ডেলিভারি ঠিকানা এবং ফোন নম্বর দিন।")
+    bot.send_message(chat_id, "🎨 ডিজাইন পেয়েছি! এবার আপনার ডেলিভারি ঠিকানা এবং ফোন নম্বরটি দিন।")
     bot.register_next_step_handler(message, process_order)
 
 def process_order(message):
     chat_id = message.chat.id
-    address = message.text
+    contact_info = message.text
     product = order_data[chat_id]['product']
 
     summary = (
-        f"📋 **অর্ডার সামারি**\n"
+        f"📋 **অর্ডার রিকোয়েস্ট জমা হয়েছে**\n"
         f"━━━━━━━━━━━━━━\n"
         f"🛍 প্রোডাক্ট: {product}\n"
-        f"📍 ঠিকানা: {address}\n"
-        f"💰 পেমেন্ট: বিকাশ (০১৭XXXXXXXX)\n"
+        f"📍 কন্টাক্ট ডিটেইলস: {contact_info}\n"
         f"━━━━━━━━━━━━━━\n"
-        f"টাকা পাঠানোর পর ট্রানজেকশন আইডি এখানে লিখুন।"
+        f"ধন্যবাদ! আপনার অর্ডার প্রিভিউ করে আমাদের প্রতিনিধি আপনাকে খুব দ্রুত কল করবে এবং পেমেন্ট ডিটেইলস জানিয়ে দিবে। 😊"
     )
+
     bot.send_message(chat_id, summary, parse_mode="Markdown")
 
 print("Bot is running...")

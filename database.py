@@ -234,6 +234,42 @@ def update_order_status(order_id, status):
     conn.close()
 
 
+def get_all_users():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('SELECT chat_id, username FROM users')
+    users = c.fetchall()
+    conn.close()
+    return users
+
+
+def get_platform_stats():
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('SELECT COUNT(*) FROM users')
+    total_users = c.fetchone()[0]
+    c.execute('SELECT COUNT(*) FROM orders')
+    total_orders = c.fetchone()[0]
+    c.execute("SELECT COUNT(*) FROM orders WHERE status='Delivered'")
+    delivered = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(total_price),0) FROM orders WHERE status='Delivered'")
+    revenue = c.fetchone()[0]
+    c.execute("SELECT COALESCE(SUM(profit),0) FROM orders WHERE status='Delivered'")
+    total_profit = c.fetchone()[0]
+    c.execute('SELECT COUNT(*) FROM products WHERE is_active=1')
+    total_products = c.fetchone()[0]
+    conn.close()
+    return total_users, total_orders, delivered, revenue, total_profit, total_products
+
+
+def update_product_price(product_id, new_price):
+    conn = sqlite3.connect(DB_PATH)
+    c = conn.cursor()
+    c.execute('UPDATE products SET base_price = ? WHERE id = ?', (new_price, product_id))
+    conn.commit()
+    conn.close()
+
+
 def get_user_stats(chat_id):
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()

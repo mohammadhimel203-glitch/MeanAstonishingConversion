@@ -1,11 +1,13 @@
 import telebot
 from telebot import types
 import os
+import re
 from database import (
     init_db, get_or_create_user, get_wallet_balance, credit_wallet,
     adjust_wallet, create_order, get_order, get_user_orders, get_user_returns,
     get_active_orders, update_order_status, create_withdrawal, get_user_stats,
-    add_product, get_all_products, get_product, deactivate_product
+    add_product, get_all_products, get_product, deactivate_product,
+    get_all_users, get_platform_stats, update_product_price
 )
 
 TOKEN       = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -37,9 +39,43 @@ STATUS_EMOJI = {
 
 order_data = {}
 admin_add_product_data = {}   # temp state for /addproduct flow
+admin_broadcast_pending = set()
+admin_wallet_state = {}       # temp state for wallet adjust flow
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
+def is_admin(chat_id):
+    return str(chat_id) == str(ADMIN_CHAT_ID)
+
+
+def send_admin_home(chat_id, text="🛡 **Super Admin Panel**\nআপনি কী করতে চান?"):
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("➕ Add Product", callback_data="adm_addproduct"),
+        types.InlineKeyboardButton("📂 Product List", callback_data="adm_products"),
+        types.InlineKeyboardButton("📝 Active Orders", callback_data="adm_orders"),
+        types.InlineKeyboardButton("💰 Wallet Adjust", callback_data="adm_wallet"),
+        types.InlineKeyboardButton("📢 Broadcast", callback_data="adm_broadcast"),
+        types.InlineKeyboardButton("📊 Stats", callback_data="adm_stats"),
+    )
+    bot.send_message(chat_id, text, reply_markup=markup, parse_mode="Markdown")
+
+
+def extract_user_id_from_message(message):
+    """Try to pull a numeric user/chat ID from a bot message text/caption."""
+    text = (message.caption or message.text or "")
+    m = re.search(r'User ID.*?`(\d{5,})`', text)
+    if m:
+        return int(m.group(1))
+    m = re.search(r'user.*?(\d{7,})', text, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r'`(\d{7,})`', text)
+    if m:
+        return int(m.group(1))
+    return None
+
+
 def send_main_menu(chat_id, text="আপনাকে কীভাবে সাহায্য করতে পারি?"):
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
     markup.add(
@@ -135,47 +171,13 @@ def my_id(message):
     )
 
 
-# ─── Admin /admin & /credit ──────────────────────────────────────────────────
+# ─── Admin Panel ─────────────────────────────────────────────────────────────
 @bot.message_handler(commands=['admin'])
 def admin_panel(message):
-    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+    if not is_admin(message.chat.id):
         bot.send_message(message.chat.id, "⛔ আপনি এই কমান্ড ব্যবহার করতে পারবেন না।")
         return
-
-    orders = get_active_orders()
-    if not orders:
-        bot.send_message(message.chat.id, "✅ কোনো পেন্ডিং অর্ডার নেই।")
-        return
-
-    for o in orders:
-        # o: id, chat_id, product, color, size, print_size, quantity,
-        #    unit_price, delivery_charge, total_price, design_file_id,
-        #    contact_info, trx_id, delivery_zone, status, created_at
-        text = (
-            f"📦 **অর্ডার #{o[0]}** — {STATUS_EMOJI.get(o[14], '')} {o[14]}\n"
-            f"👤 User ID: `{o[1]}`\n"
-            f"🛍 {o[2]} | 🎨 {o[3]} | 📐 {o[4]}\n"
-            f"🖨 {o[5]} | 🔢 {o[6]} পিস\n"
-            f"📍 {o[11]}\n"
-            f"💰 ৳{o[9]} | 💳 {o[12]}\n"
-            f"🕐 {o[15][:10]}"
-        )
-        markup = types.InlineKeyboardMarkup(row_width=2)
-        for s in STATUSES:
-            if s != o[14]:
-                markup.add(types.InlineKeyboardButton(
-                    f"{STATUS_EMOJI.get(s, '')} → {s}",
-                    callback_data=f"upd_{o[0]}_{s}"
-                ))
-        try:
-            if o[10]:
-                bot.send_photo(message.chat.id, o[10], caption=text,
-                               parse_mode="Markdown", reply_markup=markup)
-            else:
-                bot.send_message(message.chat.id, text,
-                                 parse_mode="Markdown", reply_markup=markup)
-        except Exception as e:
-            print(f"Admin panel send failed: {e}")
+    send_admin_home(message.chat.id)
 
 
 @bot.message_handler(commands=['credit'])
@@ -312,7 +314,7 @@ def ap_get_image(message):
 
 @bot.message_handler(commands=['removeproduct'])
 def admin_remove_product(message):
-    if str(message.chat.id) != str(ADMIN_CHAT_ID):
+    if not is_admin(message.chat.id):
         bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
         return
     parts = message.text.split()
@@ -329,6 +331,91 @@ def admin_remove_product(message):
         bot.send_message(message.chat.id, f"✅ **{p[1]}** ক্যাটালগ থেকে সরানো হয়েছে।", parse_mode="Markdown")
     except ValueError:
         bot.send_message(message.chat.id, "❌ সঠিক product ID দিন।")
+
+
+@bot.message_handler(commands=['pay'])
+def admin_pay(message):
+    if not is_admin(message.chat.id):
+        return
+    parts = message.text.split()
+    # Usage: /pay <user_id> <amount>  OR  /pay <amount>  when replying to a user message
+    if len(parts) == 3:
+        try:
+            target_id = int(parts[1])
+            amount = float(parts[2])
+        except ValueError:
+            bot.send_message(message.chat.id, "ব্যবহার: `/pay <user_id> <amount>`", parse_mode="Markdown")
+            return
+    elif len(parts) == 2 and message.reply_to_message:
+        target_id = extract_user_id_from_message(message.reply_to_message)
+        if not target_id:
+            bot.send_message(message.chat.id, "❌ Reply করা মেসেজ থেকে User ID পাওয়া যায়নি।")
+            return
+        try:
+            amount = float(parts[1])
+        except ValueError:
+            bot.send_message(message.chat.id, "❌ সঠিক amount দিন।")
+            return
+    else:
+        bot.send_message(message.chat.id, "ব্যবহার: `/pay <user_id> <amount>` অথবা কোনো মেসেজে reply করে `/pay <amount>`", parse_mode="Markdown")
+        return
+    credit_wallet(target_id, amount)
+    bot.send_message(message.chat.id, f"✅ `{target_id}` → **৳{amount:.0f}** যোগ হয়েছে।\n💰 নতুন ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+    try:
+        bot.send_message(target_id, f"💰 আপনার ওয়ালেটে **৳{amount:.0f}** যোগ হয়েছে!\n💼 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+    except Exception:
+        pass
+
+
+@bot.message_handler(commands=['deduct'])
+def admin_deduct(message):
+    if not is_admin(message.chat.id):
+        return
+    parts = message.text.split()
+    if len(parts) == 3:
+        try:
+            target_id = int(parts[1])
+            amount = float(parts[2])
+        except ValueError:
+            bot.send_message(message.chat.id, "ব্যবহার: `/deduct <user_id> <amount>`", parse_mode="Markdown")
+            return
+    elif len(parts) == 2 and message.reply_to_message:
+        target_id = extract_user_id_from_message(message.reply_to_message)
+        if not target_id:
+            bot.send_message(message.chat.id, "❌ Reply করা মেসেজ থেকে User ID পাওয়া যায়নি।")
+            return
+        try:
+            amount = float(parts[1])
+        except ValueError:
+            bot.send_message(message.chat.id, "❌ সঠিক amount দিন।")
+            return
+    else:
+        bot.send_message(message.chat.id, "ব্যবহার: `/deduct <user_id> <amount>` অথবা কোনো মেসেজে reply করে `/deduct <amount>`", parse_mode="Markdown")
+        return
+    credit_wallet(target_id, -amount)
+    bot.send_message(message.chat.id, f"✅ `{target_id}` → **৳{amount:.0f}** কাটা হয়েছে।\n💰 নতুন ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+    try:
+        bot.send_message(target_id, f"📉 আপনার ওয়ালেট থেকে **৳{amount:.0f}** কাটা হয়েছে।\n💼 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+    except Exception:
+        pass
+
+
+@bot.message_handler(commands=['backup'])
+def admin_backup(message):
+    if not is_admin(message.chat.id):
+        bot.send_message(message.chat.id, "⛔ অনুমতি নেই।")
+        return
+    db_path = 'hamlet_fashion.db'
+    if not os.path.exists(db_path):
+        bot.send_message(message.chat.id, "❌ ডেটাবেজ ফাইল পাওয়া যায়নি।")
+        return
+    with open(db_path, 'rb') as f:
+        bot.send_document(
+            message.chat.id,
+            f,
+            caption=f"📦 **hamlet_fashion.db** ব্যাকআপ",
+            parse_mode="Markdown"
+        )
 
 
 # ─── Main Menu Buttons ───────────────────────────────────────────────────────
@@ -511,12 +598,257 @@ def send_delivery_zone_menu(chat_id):
     bot.send_message(chat_id, "📦 ডেলিভারি জোন বেছে নিন:", reply_markup=markup)
 
 
+# ─── Admin Step Helpers ──────────────────────────────────────────────────────
+def _save_new_price(message, product_id, product_name):
+    chat_id = message.chat.id
+    if not is_admin(chat_id):
+        return
+    try:
+        new_price = float(message.text.strip())
+        update_product_price(product_id, new_price)
+        bot.send_message(
+            chat_id,
+            f"✅ **{product_name}** এর বেজ মূল্য আপডেট হয়েছে: ৳{new_price:.0f}",
+            parse_mode="Markdown"
+        )
+    except ValueError:
+        msg = bot.send_message(chat_id, "❌ সংখ্যায় লিখুন (যেমন: 600)")
+        bot.register_next_step_handler(msg, lambda m: _save_new_price(m, product_id, product_name))
+
+
+def _admin_wallet_step(message):
+    chat_id = message.chat.id
+    if not is_admin(chat_id):
+        return
+    if message.text and message.text.strip().lower() == '/cancel':
+        bot.send_message(chat_id, "❌ বাতিল হয়েছে।")
+        return
+    try:
+        parts = message.text.strip().split()
+        target_id = int(parts[0])
+        amount = float(parts[1])
+        adjust_wallet(target_id, amount, "Admin adjust")
+        sign = "যোগ" if amount >= 0 else "কাটা"
+        bot.send_message(
+            chat_id,
+            f"✅ `{target_id}` → **৳{abs(amount):.0f}** {sign} হয়েছে।\n"
+            f"💰 নতুন ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}",
+            parse_mode="Markdown"
+        )
+        try:
+            if amount >= 0:
+                bot.send_message(target_id, f"💰 আপনার ওয়ালেটে **৳{amount:.0f}** যোগ হয়েছে!\n💼 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+            else:
+                bot.send_message(target_id, f"📉 আপনার ওয়ালেট থেকে **৳{abs(amount):.0f}** কাটা হয়েছে।\n💼 বর্তমান ব্যালেন্স: ৳{get_wallet_balance(target_id):.2f}", parse_mode="Markdown")
+        except Exception:
+            pass
+    except (ValueError, IndexError):
+        msg = bot.send_message(chat_id, "❌ ফরম্যাট: `<user_id> <amount>` — আবার চেষ্টা করুন:", parse_mode="Markdown")
+        bot.register_next_step_handler(msg, _admin_wallet_step)
+
+
+def _do_broadcast(message):
+    chat_id = message.chat.id
+    if not is_admin(chat_id):
+        return
+    if message.text and message.text.strip().lower() == '/cancel':
+        bot.send_message(chat_id, "❌ Broadcast বাতিল হয়েছে।")
+        return
+    users = get_all_users()
+    sent, failed = 0, 0
+    for u in users:
+        uid = u[0]
+        if str(uid) == str(ADMIN_CHAT_ID):
+            continue
+        try:
+            if message.photo:
+                bot.send_photo(uid, message.photo[-1].file_id,
+                               caption=message.caption or "", parse_mode="Markdown")
+            elif message.text:
+                bot.send_message(uid, message.text, parse_mode="Markdown")
+            else:
+                bot.copy_message(uid, chat_id, message.message_id)
+            sent += 1
+        except Exception:
+            failed += 1
+    bot.send_message(
+        chat_id,
+        f"📢 **Broadcast সম্পন্ন!**\n✅ পাঠানো হয়েছে: {sent} জনকে\n❌ ব্যর্থ: {failed}",
+        parse_mode="Markdown"
+    )
+
+
 # ─── Callback Query Router ───────────────────────────────────────────────────
 @bot.callback_query_handler(func=lambda call: True)
 def callback_router(call):
     chat_id = call.message.chat.id
     data = call.data
     bot.answer_callback_query(call.id)
+
+    # ══════════════════════ SUPER ADMIN CALLBACKS ══════════════════════════════
+    if data.startswith("adm_"):
+        if not is_admin(chat_id):
+            bot.send_message(chat_id, "⛔ অনুমতি নেই।")
+            return
+
+        # ── Home ──────────────────────────────────────────────────────────────
+        if data == "adm_home":
+            send_admin_home(chat_id)
+            return
+
+        # ── Stats ─────────────────────────────────────────────────────────────
+        if data == "adm_stats":
+            u, to, dl, rev, tp, pp = get_platform_stats()
+            bot.send_message(
+                chat_id,
+                f"📊 **প্ল্যাটফর্ম স্ট্যাটিস্টিক্স**\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"👥 মোট ইউজার   : {u}\n"
+                f"📦 মোট অর্ডার  : {to}\n"
+                f"✅ ডেলিভার্ড  : {dl}\n"
+                f"🛍 একটিভ প্রোডাক্ট: {pp}\n"
+                f"━━━━━━━━━━━━━━━\n"
+                f"💰 মোট রেভেনিউ  : ৳{rev:.0f}\n"
+                f"📈 মোট প্রফিট   : ৳{tp:.0f}",
+                parse_mode="Markdown"
+            )
+            return
+
+        # ── Active Orders ─────────────────────────────────────────────────────
+        if data == "adm_orders":
+            orders = get_active_orders()
+            if not orders:
+                bot.send_message(chat_id, "✅ কোনো পেন্ডিং অর্ডার নেই।")
+                return
+            for o in orders:
+                text = (
+                    f"📦 **অর্ডার #{o[0]}** — {STATUS_EMOJI.get(o[14], '')} {o[14]}\n"
+                    f"👤 User ID: `{o[1]}`\n"
+                    f"🛍 {o[2]} | 🎨 {o[3]} | 📐 {o[4]}\n"
+                    f"🖨 {o[5]} | 🔢 {o[6]} পিস\n"
+                    f"📍 {o[11]}\n"
+                    f"💰 ৳{o[9]} | 💳 {o[12]}\n"
+                    f"🕐 {o[15][:10]}"
+                )
+                markup = types.InlineKeyboardMarkup(row_width=2)
+                for s in STATUSES:
+                    if s != o[14]:
+                        markup.add(types.InlineKeyboardButton(
+                            f"{STATUS_EMOJI.get(s, '')} → {s}",
+                            callback_data=f"upd_{o[0]}_{s}"
+                        ))
+                try:
+                    if o[10]:
+                        bot.send_photo(chat_id, o[10], caption=text,
+                                       parse_mode="Markdown", reply_markup=markup)
+                    else:
+                        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+                except Exception as e:
+                    print(f"Order send failed: {e}")
+            return
+
+        # ── Product List ──────────────────────────────────────────────────────
+        if data == "adm_products":
+            products = get_all_products()
+            if not products:
+                bot.send_message(chat_id, "📭 কোনো প্রোডাক্ট নেই।")
+                return
+            for p in products:
+                # p: id, name, category, base_price, image_file_id, is_active
+                text = (
+                    f"🏷 **{p[1]}** (#{p[0]})\n"
+                    f"📁 ক্যাটাগরি: {p[2]}\n"
+                    f"💵 বেজ মূল্য: ৳{p[3]:.0f}"
+                )
+                markup = types.InlineKeyboardMarkup(row_width=2)
+                markup.add(
+                    types.InlineKeyboardButton("✏️ Edit Price", callback_data=f"adm_editprice_{p[0]}"),
+                    types.InlineKeyboardButton("🗑 Delete", callback_data=f"adm_delprod_{p[0]}"),
+                )
+                try:
+                    if p[4]:
+                        bot.send_photo(chat_id, p[4], caption=text,
+                                       parse_mode="Markdown", reply_markup=markup)
+                    else:
+                        bot.send_message(chat_id, text, parse_mode="Markdown", reply_markup=markup)
+                except Exception as e:
+                    print(f"Product send failed: {e}")
+            return
+
+        # ── Edit Product Price ────────────────────────────────────────────────
+        if data.startswith("adm_editprice_"):
+            product_id = int(data[len("adm_editprice_"):])
+            p = get_product(product_id)
+            if not p:
+                bot.send_message(chat_id, "❌ প্রোডাক্ট পাওয়া যায়নি।")
+                return
+            msg = bot.send_message(
+                chat_id,
+                f"✏️ **{p[1]}** এর নতুন বেজ মূল্য লিখুন (সংখ্যায়):",
+                parse_mode="Markdown"
+            )
+            bot.register_next_step_handler(msg, lambda m: _save_new_price(m, product_id, p[1]))
+            return
+
+        # ── Delete Product ────────────────────────────────────────────────────
+        if data.startswith("adm_delprod_"):
+            product_id = int(data[len("adm_delprod_"):])
+            p = get_product(product_id)
+            if not p:
+                bot.send_message(chat_id, "❌ প্রোডাক্ট পাওয়া যায়নি।")
+                return
+            markup = types.InlineKeyboardMarkup(row_width=2)
+            markup.add(
+                types.InlineKeyboardButton("✅ হ্যাঁ, মুছুন", callback_data=f"adm_confirmdel_{product_id}"),
+                types.InlineKeyboardButton("❌ বাতিল", callback_data="adm_products"),
+            )
+            bot.send_message(
+                chat_id,
+                f"⚠️ **{p[1]}** ক্যাটালগ থেকে মুছবেন?",
+                parse_mode="Markdown",
+                reply_markup=markup
+            )
+            return
+
+        if data.startswith("adm_confirmdel_"):
+            product_id = int(data[len("adm_confirmdel_"):])
+            p = get_product(product_id)
+            if p:
+                deactivate_product(product_id)
+                bot.send_message(chat_id, f"🗑 **{p[1]}** ক্যাটালগ থেকে সরানো হয়েছে।", parse_mode="Markdown")
+            return
+
+        # ── Add Product ───────────────────────────────────────────────────────
+        if data == "adm_addproduct":
+            admin_add_product_data[chat_id] = {}
+            msg = bot.send_message(chat_id, "📝 নতুন প্রোডাক্টের **নাম** লিখুন:", parse_mode="Markdown")
+            bot.register_next_step_handler(msg, ap_get_name)
+            return
+
+        # ── Wallet Adjust ─────────────────────────────────────────────────────
+        if data == "adm_wallet":
+            msg = bot.send_message(
+                chat_id,
+                "💰 **Wallet Adjust**\nফরম্যাট: `<user_id> <amount>`\n"
+                "নেগেটিভ amount দিলে কাটা হবে।\nউদাহরণ: `123456789 500` বা `123456789 -200`",
+                parse_mode="Markdown"
+            )
+            bot.register_next_step_handler(msg, _admin_wallet_step)
+            return
+
+        # ── Broadcast ─────────────────────────────────────────────────────────
+        if data == "adm_broadcast":
+            msg = bot.send_message(
+                chat_id,
+                "📢 **Broadcast**\nযে মেসেজটি পাঠাতে চান সেটি লিখুন (টেক্সট বা ছবি সহ ক্যাপশন):\n"
+                "বাতিল করতে /cancel লিখুন।",
+                parse_mode="Markdown"
+            )
+            bot.register_next_step_handler(msg, _do_broadcast)
+            return
+
+        return
+    # ══════════════════════ END ADMIN CALLBACKS ════════════════════════════════
 
     # ── Admin: status update ──────────────────────────────────────────────────
     if data.startswith("upd_"):
@@ -765,7 +1097,8 @@ def handle_design(message):
     chat_id = message.chat.id
     d = order_data.get(chat_id)
     if not d or d.get('step') != 'design':
-        bot.send_message(chat_id, "আগে 🛍️ Shop থেকে প্রোডাক্ট সিলেক্ট করুন।")
+        if not is_admin(chat_id):
+            bot.send_message(chat_id, "আগে 🛍️ Shop থেকে প্রোডাক্ট সিলেক্ট করুন।")
         return
     order_data[chat_id]['design_file_id'] = message.photo[-1].file_id
     order_data[chat_id]['step'] = 'print_size'

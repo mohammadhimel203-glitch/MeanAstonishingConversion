@@ -1,22 +1,45 @@
 # Hamlet Fashion — Full POD Telegram Bot
 
-A complete Print-on-Demand platform built on Telegram, similar to Qikink. Handles the full order lifecycle from product selection to delivery, with admin controls.
+A complete Print-on-Demand platform built on Telegram, similar to Qikink. Handles the full order lifecycle from product selection to delivery, with a full Super Admin Panel accessible entirely from Telegram.
 
 ## Features
 
 ### Customer Side
-- **Main Menu**: 🛍️ Shop | 💰 Wallet | 📦 My Orders | 🚚 Track | 📞 Support
-- **Order Flow**: Product → Color → Size → Design Upload → Print Size → Quantity → Delivery Zone → Contact → bKash Payment → Confirmation
+- **Main Menu**: 🛍️ Shop | 📂 Product Catalog | 💰 Wallet | 📦 My Orders | 🚚 Track | 📊 Sales Report | 📞 Support
+- **Order Flow**: Product → Color → Size → Design Upload → Print Size → Quantity → Delivery Zone → Sale Price → Contact → bKash Payment → Confirmation
 - **Dynamic Pricing**: Base price + size surcharge + print size surcharge + delivery charge
 - **Order Tracking**: Track live status using Order ID
 - **Wallet**: View balance, request withdrawal with bKash number
 - **Order History**: View all orders + return history
+- **Sales Report**: Total orders, delivered count, total profit earned
+- **Product Catalog**: Browse all products with images and base prices; one-tap ordering
 
-### Admin Side
-- `/admin` — View all active orders with design images and inline status update buttons
-- `/credit <chat_id> <amount>` — Manually credit a user's wallet
-- Auto-notification on every new order with full details + design photo
-- Auto-notification to customer on every status update
+### Super Admin Panel (`/admin`)
+- Home menu with 6 sections via inline buttons
+- **➕ Add Product** — 4-step guided flow: name → category → price → photo
+- **📂 Product List** — View all products with ✏️ Edit Price and 🗑 Delete buttons per product
+- **📝 Active Orders** — All open orders with design photos and [Set Shipped] [Set Delivered] [Set Returned] buttons
+- **💰 Wallet Adjust** — Enter `<user_id> <amount>` to credit or deduct (negative for deduct)
+- **📢 Broadcast** — Send any text/photo to ALL registered users instantly
+- **📊 Stats** — Total users, orders, delivered count, active products, revenue, profit
+
+### Admin Commands
+| Command | Usage |
+|---------|-------|
+| `/admin` | Open Super Admin Panel |
+| `/pay <user_id> <amount>` | Add to user wallet (also works as reply) |
+| `/deduct <user_id> <amount>` | Deduct from user wallet (also works as reply) |
+| `/backup` | Receive SQLite database file in chat |
+| `/addproduct` | Start add-product flow via command |
+| `/removeproduct <id>` | Remove product from catalog |
+| `/credit <chat_id> <amount>` | Credit wallet |
+| `/adjust <user_id> <amount> [reason]` | Adjust wallet with optional reason |
+| `/myid` | Get your numeric Telegram chat ID |
+
+### Profit & Wallet System
+- Vendor sets their own selling price per order; profit = sale_price - total_price
+- Profit auto-credited to wallet on Delivered
+- Profit auto-deducted from wallet on Returned (only if previously Delivered)
 
 ## Pricing Logic
 | Item | S/M/L | XL | XXL |
@@ -38,10 +61,4 @@ Pending → Processing → Shipped → Delivered → Returned
 
 ## Environment Variables
 - `TELEGRAM_BOT_TOKEN` — Bot token from BotFather
-- `ADMIN_CHAT_ID` — Admin's numeric Telegram chat ID
-
-## Commands
-- `/start` — Welcome and main menu
-- `/myid` — Get your numeric Telegram chat ID
-- `/admin` — Admin panel (admin only)
-- `/credit <chat_id> <amount>` — Credit user wallet (admin only)
+- `ADMIN_CHAT_ID` — Admin's numeric Telegram chat ID (use `/myid` to find it)

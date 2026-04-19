@@ -32,6 +32,15 @@ def start(message):
     )
 
 
+@bot.message_handler(commands=['myid'])
+def my_id(message):
+    bot.send_message(
+        message.chat.id,
+        f"🆔 আপনার Telegram Numeric Chat ID:\n`{message.chat.id}`\n\nএই নম্বরটি কপি করে ADMIN\\_CHAT\\_ID হিসেবে সেট করুন।",
+        parse_mode="Markdown"
+    )
+
+
 def send_product_menu(chat_id):
     markup = types.InlineKeyboardMarkup(row_width=2)
     item1 = types.InlineKeyboardButton("T-Shirt (৳৫০০)", callback_data='T-Shirt')
